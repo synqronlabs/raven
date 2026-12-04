@@ -11,8 +11,22 @@ import (
 // StdResolver implements the Resolver interface using the standard library net package.
 // This resolver does not surface AD/EDE DNSSEC status (Authentic will always be false).
 // Use DNSResolver when you want to trust a validating recursive resolver.
+//
+// Every name is queried as an absolute name. The standard library applies the search list of
+// /etc/resolv.conf to a relative name with fewer dots than ndots, trying it under each search
+// domain before itself, and a search domain can answer for it: in a Kubernetes pod (ndots:5) a
+// mail domain's records could come from the cluster's or the cloud provider's search domains.
 type StdResolver struct {
-	resolver *net.Resolver
+	resolver stdLookup
+}
+
+// stdLookup is the part of *net.Resolver that StdResolver uses.
+type stdLookup interface {
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+	LookupCNAME(ctx context.Context, host string) (string, error)
+	LookupIP(ctx context.Context, network, host string) ([]net.IP, error)
+	LookupMX(ctx context.Context, name string) ([]*net.MX, error)
+	LookupAddr(ctx context.Context, addr string) ([]string, error)
 }
 
 // NewStdResolver creates a resolver using the standard library.
@@ -36,8 +50,7 @@ func NewStdResolverWithDialer(dial func(ctx context.Context, network, address st
 
 // LookupTXT retrieves TXT records using the standard library.
 func (r *StdResolver) LookupTXT(ctx context.Context, name string) (Result[string], error) {
-	// Strip trailing dot for stdlib compatibility
-	name = strings.TrimSuffix(name, ".")
+	name = ensureAbsolute(name)
 
 	records, err := r.resolver.LookupTXT(ctx, name)
 	if err != nil {
@@ -53,9 +66,7 @@ func (r *StdResolver) LookupTXT(ctx context.Context, name string) (Result[string
 
 // LookupCNAME retrieves explicit CNAME records using the standard library.
 func (r *StdResolver) LookupCNAME(ctx context.Context, name string) (Result[string], error) {
-	// Strip trailing dot for stdlib compatibility
-	name = strings.TrimSuffix(name, ".")
-	requestedName := ensureAbsolute(name)
+	name = ensureAbsolute(name)
 
 	cname, err := r.resolver.LookupCNAME(ctx, name)
 	if err != nil {
@@ -63,7 +74,7 @@ func (r *StdResolver) LookupCNAME(ctx context.Context, name string) (Result[stri
 	}
 
 	cname = ensureAbsolute(cname)
-	if cname == "" || strings.EqualFold(cname, requestedName) {
+	if cname == "" || strings.EqualFold(cname, name) {
 		return Result[string]{}, ErrDNSNotFound
 	}
 
@@ -72,8 +83,7 @@ func (r *StdResolver) LookupCNAME(ctx context.Context, name string) (Result[stri
 
 // LookupIP retrieves A and AAAA records using the standard library.
 func (r *StdResolver) LookupIP(ctx context.Context, domain string) (Result[net.IP], error) {
-	// Strip trailing dot for stdlib compatibility
-	domain = strings.TrimSuffix(domain, ".")
+	domain = ensureAbsolute(domain)
 
 	ips, err := r.resolver.LookupIP(ctx, "ip", domain)
 	if err != nil {
@@ -89,8 +99,7 @@ func (r *StdResolver) LookupIP(ctx context.Context, domain string) (Result[net.I
 
 // LookupMX retrieves MX records using the standard library.
 func (r *StdResolver) LookupMX(ctx context.Context, name string) (Result[*net.MX], error) {
-	// Strip trailing dot for stdlib compatibility
-	name = strings.TrimSuffix(name, ".")
+	name = ensureAbsolute(name)
 
 	records, err := r.resolver.LookupMX(ctx, name)
 	if err != nil {
